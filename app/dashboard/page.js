@@ -23,11 +23,6 @@ import {
   RefreshCw
 } from 'lucide-react'
 
-// ===== ADD THIS GLOBAL VARIABLE AT THE TOP =====
-let healthCheckCount = 0;
-const MAX_HEALTH_CHECKS = 3;
-let isDashboardMounted = false;
-
 export default function DashboardPage() {
   const router = useRouter()
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -48,142 +43,62 @@ export default function DashboardPage() {
   })
   const [loadingChats, setLoadingChats] = useState(true)
   const [isSaving, setIsSaving] = useState(false)
-  
-  // ===== ADD THIS EFFECT TO PREVENT MULTIPLE MOUNTS =====
-  useEffect(() => {
-    if (isDashboardMounted) {
-      console.warn('🚨 Dashboard already mounted! Preventing duplicate mount.');
-      return;
-    }
-    
-    isDashboardMounted = true;
-    console.log('📱 Dashboard mounted');
-    
-    return () => {
-      isDashboardMounted = false;
-      console.log('📱 Dashboard unmounted');
-    };
-  }, []);
 
   // Load user data from localStorage or API
   const loadUserData = useCallback(async () => {
     try {
-      // Block excessive health checks
-      if (healthCheckCount >= MAX_HEALTH_CHECKS) {
-        console.warn(`🚫 Blocked health check #${healthCheckCount + 1} - Too many attempts`);
-        return;
-      }
-      
-      healthCheckCount++;
-      
       // First try to get from localStorage
       const savedUser = localStorage.getItem('agentic_ai_user')
       const token = localStorage.getItem('token')
       
-      if (!token) {
-        console.log('No token found, redirecting to login');
-        router.push('/login')
-        return;
-      }
-      
-      if (savedUser) {
+      if (savedUser && token) {
         const parsedUser = JSON.parse(savedUser)
         setUser(parsedUser)
         
-        // Check when we last fetched user data from API
-        const lastUserFetch = localStorage.getItem('user_last_fetch')
-        const fiveMinutesAgo = Date.now() - 5 * 60 * 1000
-        
-        // Only fetch fresh data if it's been more than 5 minutes
-        if (!lastUserFetch || parseInt(lastUserFetch) < fiveMinutesAgo) {
-          try {
-            console.log('🔄 Fetching fresh user data from API');
-            const apiUser = await authAPI.getCurrentUser()
-            if (apiUser.success && apiUser.user) {
-              const updatedUser = {
-                ...apiUser.user,
-                photo: parsedUser.photo || null
-              }
-              setUser(updatedUser)
-              localStorage.setItem('agentic_ai_user', JSON.stringify(updatedUser))
-              localStorage.setItem('user_last_fetch', Date.now().toString())
+        // If we have a token, try to get fresh data from API
+        try {
+          const apiUser = await authAPI.getCurrentUser()
+          if (apiUser.success && apiUser.user) {
+            const updatedUser = {
+              ...apiUser.user,
+              photo: parsedUser.photo || null
             }
-          } catch (apiError) {
-            console.log('⚠️ Using cached user data:', apiError.message)
+            setUser(updatedUser)
+            localStorage.setItem('agentic_ai_user', JSON.stringify(updatedUser))
           }
-        } else {
-          console.log('✅ Using recently cached user data');
+        } catch (apiError) {
+          console.log('Using cached user data:', apiError.message)
         }
       } else {
-        // No user in localStorage, fetch from API
-        console.log('📥 No cached user, fetching from API');
-        const apiUser = await authAPI.getCurrentUser()
-        if (apiUser.success && apiUser.user) {
-          setUser(apiUser.user)
-          localStorage.setItem('agentic_ai_user', JSON.stringify(apiUser.user))
-          localStorage.setItem('user_last_fetch', Date.now().toString())
-        } else {
-          router.push('/login')
-        }
+        // No user in localStorage, redirect to login
+        router.push('/login')
       }
     } catch (error) {
-      console.error('❌ Error loading user data:', error)
+      console.error('Error loading user data:', error)
       router.push('/login')
     }
   }, [router])
 
-  // Load chat history from server - ADD DEBOUNCING
+  // Load chat history from server
   const loadChatHistory = useCallback(async () => {
     if (!user.id) return
     
-    // Don't load if already loading
-    if (loadingChats) {
-      console.log('⏳ Chat history already loading, skipping...');
-      return;
-    }
-    
     setLoadingChats(true)
     try {
-      console.log('📚 Loading chat history...');
-      
-      // Check when we last loaded chats
-      const lastChatLoad = localStorage.getItem('chat_last_load')
-      const tenMinutesAgo = Date.now() - 10 * 60 * 1000
-      
-      // Only fetch from server if it's been more than 10 minutes
-      if (!lastChatLoad || parseInt(lastChatLoad) < tenMinutesAgo) {
-        const response = await authAPI.getChats()
-        if (response.success && response.chats) {
-          // Sort chats by lastUpdated in descending order
-          const sortedChats = response.chats.sort((a, b) => 
-            new Date(b.lastUpdated) - new Date(a.lastUpdated)
-          )
-          setChats(sortedChats)
-          localStorage.setItem(`chats_${user.id}`, JSON.stringify(sortedChats))
-          localStorage.setItem('chat_last_load', Date.now().toString())
-          
-          if (sortedChats.length > 0 && !currentChat) {
-            setCurrentChat(sortedChats[0])
-          }
-          console.log('✅ Loaded', sortedChats.length, 'chats from server');
-        }
-      } else {
-        // Load from localStorage
-        const localChats = localStorage.getItem(`chats_${user.id}`)
-        if (localChats) {
-          const parsedChats = JSON.parse(localChats)
-          setChats(parsedChats)
-          
-          if (parsedChats.length > 0 && !currentChat) {
-            setCurrentChat(parsedChats[0])
-          }
-          console.log('✅ Loaded', parsedChats.length, 'chats from cache');
-        } else {
-          console.log('📭 No chats found in cache');
+      const response = await authAPI.getChats()
+      if (response.success && response.chats) {
+        // Sort chats by lastUpdated in descending order
+        const sortedChats = response.chats.sort((a, b) => 
+          new Date(b.lastUpdated) - new Date(a.lastUpdated)
+        )
+        setChats(sortedChats)
+        
+        if (sortedChats.length > 0 && !currentChat) {
+          setCurrentChat(sortedChats[0])
         }
       }
     } catch (error) {
-      console.error('❌ Error loading chat history:', error)
+      console.error('Error loading chat history:', error)
       // Load from localStorage as fallback
       const localChats = localStorage.getItem(`chats_${user.id}`)
       if (localChats) {
@@ -192,28 +107,84 @@ export default function DashboardPage() {
     } finally {
       setLoadingChats(false)
     }
-  }, [user.id, currentChat, loadingChats])
+  }, [user.id, currentChat])
 
-  // Initial load - FIXED TO RUN ONLY ONCE
-  useEffect(() => {
-    console.log('🚀 Initial dashboard load');
-    loadUserData();
+  // Save chat to server
+  const saveChatToServer = useCallback(async (chatData) => {
+    if (!user.id) return
     
-    // Don't add any other effects that might cause loops
-  }, [loadUserData]);
+    setIsSaving(true)
+    try {
+      await authAPI.saveChat({
+        ...chatData,
+        userId: user.id
+      })
+      
+      // Also save to localStorage as backup
+      const localChats = JSON.parse(localStorage.getItem(`chats_${user.id}`) || '[]')
+      const existingIndex = localChats.findIndex(c => c.chatId === chatData.chatId)
+      
+      if (existingIndex >= 0) {
+        localChats[existingIndex] = chatData
+      } else {
+        localChats.push(chatData)
+      }
+      
+      localStorage.setItem(`chats_${user.id}`, JSON.stringify(localChats))
+    } catch (error) {
+      console.error('Error saving chat:', error)
+      // Save to localStorage only
+      const localChats = JSON.parse(localStorage.getItem(`chats_${user.id}`) || '[]')
+      const existingIndex = localChats.findIndex(c => c.chatId === chatData.chatId)
+      
+      if (existingIndex >= 0) {
+        localChats[existingIndex] = chatData
+      } else {
+        localChats.push(chatData)
+      }
+      
+      localStorage.setItem(`chats_${user.id}`, JSON.stringify(localChats))
+    } finally {
+      setIsSaving(false)
+    }
+  }, [user.id])
 
-  // Load chats when user is loaded - WITH DEBOUNCE
+  // Delete chat from server
+  const deleteChatFromServer = useCallback(async (chatId) => {
+    if (!user.id) return
+    
+    try {
+      await authAPI.deleteChat(chatId)
+      
+      // Also remove from localStorage
+      const localChats = JSON.parse(localStorage.getItem(`chats_${user.id}`) || '[]')
+      const updatedChats = localChats.filter(chat => chat.chatId !== chatId)
+      localStorage.setItem(`chats_${user.id}`, JSON.stringify(updatedChats))
+      
+      return true
+    } catch (error) {
+      console.error('Error deleting chat:', error)
+      
+      // Remove from localStorage only
+      const localChats = JSON.parse(localStorage.getItem(`chats_${user.id}`) || '[]')
+      const updatedChats = localChats.filter(chat => chat.chatId !== chatId)
+      localStorage.setItem(`chats_${user.id}`, JSON.stringify(updatedChats))
+      
+      return true
+    }
+  }, [user.id])
+
+  // Initial load
+  useEffect(() => {
+    loadUserData()
+  }, [loadUserData])
+
+  // Load chats when user is loaded
   useEffect(() => {
     if (user.id) {
-      console.log('👤 User loaded, loading chats');
-      const timer = setTimeout(() => {
-        loadChatHistory();
-      }, 1000); // Delay 1 second to avoid race conditions
-      
-      return () => clearTimeout(timer);
+      loadChatHistory()
     }
-  }, [user.id, loadChatHistory]);
-
+  }, [user.id, loadChatHistory])
 
   // Auto-save chat when it changes
   useEffect(() => {
