@@ -62,15 +62,21 @@ export default function DashboardPage() {
     };
   }, []);
 
-  // Save chat to server function
-  const saveChatToServer = useCallback(async (chat) => {
-    if (!chat || !user.id || isSaving) return;
+// In your frontend dashboard, change the chat functions to:
+const saveChatToServer = useCallback(async (chat) => {
+  if (!chat || !user.id || isSaving) return;
+  
+  setIsSaving(true);
+  try {
+    console.log('💾 Saving chat to server:', chat.chatId);
     
-    setIsSaving(true);
-    try {
-      console.log('💾 Saving chat to server:', chat.chatId);
+    // Save to server
+    const response = await agenticAPI.saveChat(chat);
+    
+    if (response.success) {
+      console.log('✅ Chat saved successfully');
       
-      // Update local storage first for immediate feedback
+      // Also save to localStorage as cache
       const localChats = localStorage.getItem(`chats_${user.id}`);
       let updatedChats = [];
       
@@ -89,28 +95,42 @@ export default function DashboardPage() {
       
       localStorage.setItem(`chats_${user.id}`, JSON.stringify(updatedChats));
       
-      // Save to server using agenticAPI
-      const response = await agenticAPI.saveChat(chat);
-      if (response.success) {
-        console.log('✅ Chat saved successfully:', chat.chatId);
-        
-        setChats(prevChats => {
-          const existingIndex = prevChats.findIndex(c => c.chatId === chat.chatId);
-          if (existingIndex >= 0) {
-            const newChats = [...prevChats];
-            newChats[existingIndex] = chat;
-            return newChats;
-          } else {
-            return [chat, ...prevChats];
-          }
-        });
-      }
-    } catch (error) {
-      console.error('❌ Error saving chat:', error);
-    } finally {
-      setIsSaving(false);
+      // Update state
+      setChats(prevChats => {
+        const existingIndex = prevChats.findIndex(c => c.chatId === chat.chatId);
+        if (existingIndex >= 0) {
+          const newChats = [...prevChats];
+          newChats[existingIndex] = chat;
+          return newChats;
+        } else {
+          return [chat, ...prevChats];
+        }
+      });
     }
-  }, [user.id, isSaving]);
+  } catch (error) {
+    console.error('❌ Error saving chat:', error);
+    // Fallback to localStorage
+    const localChats = localStorage.getItem(`chats_${user.id}`);
+    let updatedChats = [];
+    
+    if (localChats) {
+      updatedChats = JSON.parse(localChats);
+      const existingIndex = updatedChats.findIndex(c => c.chatId === chat.chatId);
+      
+      if (existingIndex >= 0) {
+        updatedChats[existingIndex] = chat;
+      } else {
+        updatedChats.unshift(chat);
+      }
+    } else {
+      updatedChats = [chat];
+    }
+    
+    localStorage.setItem(`chats_${user.id}`, JSON.stringify(updatedChats));
+  } finally {
+    setIsSaving(false);
+  }
+}, [user.id, isSaving]);
 
   // Delete chat from server function
   const deleteChatFromServer = useCallback(async (chatId) => {

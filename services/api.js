@@ -191,48 +191,47 @@ export const agenticAPI = {
     }
   },
 
-  // ========== CHAT HISTORY ENDPOINTS ==========
-  saveChat: async (chatData) => {
-    try {
-      console.log('💾 Saving chat:', chatData.chatId);
-      const response = await api.post('/api/chats', chatData);
-      return response.data;
-    } catch (error) {
-      console.error('❌ Save chat error:', error.message);
-      throw error;
-    }
-  },
 
-  getChats: async () => {
-    try {
-      console.log('📚 Loading chats');
-      const response = await api.get('/api/chats');
-      return response.data;
-    } catch (error) {
-      console.error('❌ Get chats error:', error.message);
-      // Return empty array if error
-      return {
-        success: false,
-        chats: [],
-        message: error.message
-      };
-    }
-  },
+// ========== CHAT HISTORY ENDPOINTS ==========
+saveChat: async (chatData) => {
+  try {
+    console.log('💾 Saving chat:', chatData.chatId);
+    const response = await api.post('/api/auth/chats', chatData); // FIXED URL
+    return response.data;
+  } catch (error) {
+    console.error('❌ Save chat error:', error.message);
+    throw error;
+  }
+},
 
-  deleteChat: async (chatId) => {
-    try {
-      console.log('🗑️ Deleting chat:', chatId);
-      const response = await api.delete(`/api/chats/${chatId}`);
-      return response.data;
-    } catch (error) {
-      console.error('❌ Delete chat error:', error.message);
-      throw error;
-    }
-  },
+getChats: async () => {
+  try {
+    console.log('📚 Loading chats');
+    const response = await api.get('/api/auth/chats'); // FIXED URL
+    return response.data;
+  } catch (error) {
+    console.error('❌ Get chats error:', error.message);
+    return {
+      success: false,
+      chats: [],
+      message: error.message
+    };
+  }
+},
+
+deleteChat: async (chatId) => {
+  try {
+    console.log('🗑️ Deleting chat:', chatId);
+    const response = await api.delete(`/api/auth/chats/${chatId}`); // FIXED URL
+    return response.data;
+  } catch (error) {
+    console.error('❌ Delete chat error:', error.message);
+    throw error;
+  }
+},
 
   // ========== AGENTIC AI ENDPOINTS ==========
   
-  // Check Agentic status
   getStatus: async () => {
     try {
       console.log('🤖 Checking Agentic AI status');
