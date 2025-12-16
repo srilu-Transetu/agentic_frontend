@@ -1,88 +1,24 @@
+// services/api.js
 import axios from 'axios';
 
-// ==================== CONFIGURATION ====================
-// Base URL without /api suffix - IMPORTANT: No /api at the end!
+// ==================== SINGLE BACKEND URL ====================
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'https://agentic-system-1.onrender.com';
 
 console.log('🚀 API Base URL:', API_BASE_URL);
 
-// Request tracking for rate limiting
-const requestCounts = {};
-const MAX_REQUESTS_PER_MINUTE = 30;
-let healthCheckInProgress = false;
-let lastHealthCheckTime = 0;
-const HEALTH_CHECK_COOLDOWN = 30000; // 30 seconds between checks
-let healthCheckCount = 0;
-const MAX_HEALTH_CHECKS = 5;
-
-// Create axios instance with correct configuration
+// Create axios instance
 const api = axios.create({
-  baseURL: API_BASE_URL, // Just the domain, no /api here
+  baseURL: API_BASE_URL,
   headers: {
     'Content-Type': 'application/json',
-    'Accept': 'application/json'
   },
-  timeout: 15000, // Increased timeout for Render
-  withCredentials: false, // Set to true if using cookies
+  timeout: 30000,
+  withCredentials: false,
 });
 
-// ==================== REQUEST INTERCEPTOR ====================
+// Request interceptor
 api.interceptors.request.use(
   (config) => {
-    // Get endpoint name
-    const endpoint = config.url || '';
-    
-    // Block excessive health checks
-    if (endpoint.includes('/health')) {
-      healthCheckCount++;
-      
-      if (healthCheckCount > MAX_HEALTH_CHECKS) {
-        console.warn(`🚫 BLOCKED: Too many health checks (${healthCheckCount})`);
-        return Promise.reject(new Error('Health check rate limit exceeded'));
-      }
-      
-      if (healthCheckInProgress) {
-        console.warn('⏳ Health check already in progress, skipping...');
-        return Promise.reject(new Error('Health check already in progress'));
-      }
-      
-      const now = Date.now();
-      if (now - lastHealthCheckTime < HEALTH_CHECK_COOLDOWN) {
-        console.log('⏳ Using cached health status, too soon for new check');
-        return Promise.reject(new Error('Health check too frequent'));
-      }
-      
-      healthCheckInProgress = true;
-      lastHealthCheckTime = now;
-    }
-    
-    // Initialize or get request count for this endpoint
-    if (!requestCounts[endpoint]) {
-      requestCounts[endpoint] = {
-        count: 0,
-        resetTime: Date.now() + 60000 // Reset after 1 minute
-      };
-    }
-    
-    // Reset if time expired
-    if (Date.now() > requestCounts[endpoint].resetTime) {
-      requestCounts[endpoint] = {
-        count: 0,
-        resetTime: Date.now() + 60000
-      };
-    }
-    
-    // Check rate limit
-    if (requestCounts[endpoint].count >= MAX_REQUESTS_PER_MINUTE) {
-      console.warn(`🚫 Rate limit exceeded for ${endpoint}`);
-      return Promise.reject(new Error(`Rate limit exceeded for ${endpoint}`));
-    }
-    
-    requestCounts[endpoint].count++;
-    
-    // Log request details
-    console.log(`📤 [${new Date().toLocaleTimeString()}] ${config.method?.toUpperCase()} ${endpoint} (${requestCounts[endpoint].count}/min)`);
-
     // Add authorization token if exists
     if (typeof window !== 'undefined') {
       const token = localStorage.getItem('token');
@@ -90,114 +26,50 @@ api.interceptors.request.use(
         config.headers.Authorization = `Bearer ${token}`;
       }
     }
-
+    
     return config;
   },
   (error) => {
     console.error('❌ Request interceptor error:', error);
-    
-    // Reset health check flags on error
-    if (error.config?.url.includes('/health')) {
-      healthCheckInProgress = false;
-    }
-    
     return Promise.reject(error);
   }
 );
 
-// ==================== RESPONSE INTERCEPTOR ====================
+// Response interceptor - Modified to handle response properly
 api.interceptors.response.use(
   (response) => {
-    // Reset health check flags on success
-    if (response.config?.url.includes('/health')) {
-      healthCheckInProgress = false;
-    }
-    
-    console.log(`✅ [${new Date().toLocaleTimeString()}] ${response.status} ${response.config.url}`);
-    return response.data; // Axios automatically returns data
+    // Return the full response, not just response.data
+    // This preserves status codes and headers
+    return response;
   },
   (error) => {
-    // Reset health check flags on error
-    if (error.config?.url.includes('/health')) {
-      healthCheckInProgress = false;
-    }
-    
-    // Enhanced error logging
-    const errorDetails = {
-      timestamp: new Date().toLocaleTimeString(),
+    console.error('❌ API Error:', {
       url: error.config?.url,
-      method: error.config?.method,
       status: error.response?.status,
       message: error.message,
-      code: error.code,
-    };
-
-    // Don't log health check errors as errors (they're expected)
-    if (error.config?.url.includes('/health')) {
-      console.log('⚠️ Health check error (expected):', error.message);
-    } else {
-      console.error('❌ API Error:', errorDetails);
-    }
-
-    // Handle specific error cases
-    if (error.code === 'ECONNABORTED') {
-      console.error('⏰ Request timeout');
-    }
-
-    if (error.code === 'ERR_NETWORK') {
-      console.error('🌐 Network error');
-    }
+      responseData: error.response?.data
+    });
 
     // Handle 401 Unauthorized
     if (error.response?.status === 401) {
-      console.warn('🔒 Unauthorized');
       if (typeof window !== 'undefined') {
         localStorage.removeItem('token');
         localStorage.removeItem('agentic_ai_user');
-        // Don't redirect automatically - let the component handle it
       }
     }
 
-    // Return consistent error format
+    // Return a consistent error format
     return Promise.reject({
       success: false,
-      message: error.response?.data?.message || 
-               error.message || 
-               'Network error',
+      message: error.response?.data?.message || error.response?.data?.error || error.message || 'Network error',
       status: error.response?.status,
-      data: error.response?.data,
-      originalError: error
+      data: error.response?.data
     });
   }
 );
 
 // ==================== HEALTH CHECK ====================
 export const checkHealth = async () => {
-  const now = Date.now();
-  
-  // Prevent too frequent health checks
-  if (healthCheckInProgress) {
-    console.log('⏳ Health check already in progress');
-    return {
-      success: false,
-      message: 'Health check already in progress',
-      cached: true
-    };
-  }
-  
-  if (now - lastHealthCheckTime < HEALTH_CHECK_COOLDOWN) {
-    console.log('⏳ Using cached health status');
-    return {
-      success: true,
-      message: 'Using cached health status',
-      cached: true,
-      timestamp: new Date().toISOString()
-    };
-  }
-  
-  healthCheckInProgress = true;
-  lastHealthCheckTime = now;
-  
   try {
     console.log('🩺 Checking backend health...');
     const response = await api.get('/api/health');
@@ -205,355 +77,376 @@ export const checkHealth = async () => {
     console.log('✅ Backend health check passed');
     return {
       success: true,
-      ...response,
+      ...response.data,
+      status: response.status,
       timestamp: new Date().toISOString()
     };
   } catch (error) {
     console.log('⚠️ Health check failed:', error.message);
-    
-    // Don't retry immediately - wait for cooldown
     return {
       success: false,
       message: 'Health check failed',
       details: error.message,
-      timestamp: new Date().toISOString(),
-      retryAfter: HEALTH_CHECK_COOLDOWN / 1000 + ' seconds'
+      timestamp: new Date().toISOString()
     };
-  } finally {
-    // Small delay before allowing next health check
-    setTimeout(() => {
-      healthCheckInProgress = false;
-    }, 1000);
   }
 };
 
-// ==================== AUTH API ====================
-export const authAPI = {
-  // ✅ Register user
+// ==================== UNIFIED API ====================
+export const agenticAPI = {
+  // ========== HEALTH CHECK ==========
+  healthCheck: async () => {
+    try {
+      console.log('🩺 Checking system health...');
+      const response = await api.get('/api/health');
+      return {
+        success: true,
+        ...response.data,
+        status: response.status
+      };
+    } catch (error) {
+      console.error('❌ Health check error:', error.message);
+      throw error;
+    }
+  },
+
+  // ========== AUTH ENDPOINTS ==========
   register: async (userData) => {
     try {
       console.log('📝 Registering:', userData.email);
-      
       const response = await api.post('/api/auth/register', userData);
       
-      if (response.success && response.token) {
+      if (response.data.success && response.data.token) {
         console.log('✅ Registration successful');
-        
         if (typeof window !== 'undefined') {
-          localStorage.setItem('token', response.token);
-          localStorage.setItem('agentic_ai_user', JSON.stringify(response.user));
-          
-          // Initialize empty chat history for new user
-          if (response.user?.id) {
-            localStorage.setItem(`chats_${response.user.id}`, JSON.stringify([]));
-          }
+          localStorage.setItem('token', response.data.token);
+          localStorage.setItem('agentic_ai_user', JSON.stringify(response.data.user));
         }
       }
       
-      return response;
+      return response.data;
     } catch (error) {
       console.error('❌ Registration error:', error.message);
-      
-      // Provide user-friendly error messages
-      const enhancedError = {
-        ...error,
-        userMessage: getAuthErrorMessage(error, 'register')
-      };
-      
-      throw enhancedError;
+      throw error;
     }
   },
 
-  // ✅ Login user
   login: async (credentials) => {
     try {
       console.log('🔐 Logging in:', credentials.email);
-      
       const response = await api.post('/api/auth/login', credentials);
       
-      if (response.success && response.token) {
+      if (response.data.success && response.data.token) {
         console.log('✅ Login successful');
-        
         if (typeof window !== 'undefined') {
-          localStorage.setItem('token', response.token);
-          localStorage.setItem('agentic_ai_user', JSON.stringify(response.user));
-          
-          // Initialize chat history if not exists
-          if (response.user?.id && !localStorage.getItem(`chats_${response.user.id}`)) {
-            localStorage.setItem(`chats_${response.user.id}`, JSON.stringify([]));
-          }
+          localStorage.setItem('token', response.data.token);
+          localStorage.setItem('agentic_ai_user', JSON.stringify(response.data.user));
         }
       }
       
-      return response;
+      return response.data;
     } catch (error) {
       console.error('❌ Login error:', error.message);
-      
-      const enhancedError = {
-        ...error,
-        userMessage: getAuthErrorMessage(error, 'login')
-      };
-      
-      throw enhancedError;
-    }
-  },
-
-  // ✅ Forgot password
-  forgotPassword: async (email) => {
-    try {
-      console.log('🔑 Forgot password:', email);
-      const response = await api.post('/api/auth/forgotpassword', { email });
-      return response;
-    } catch (error) {
-      console.error('❌ Forgot password error:', error.message);
       throw error;
     }
   },
 
-  // ✅ Reset password
-  resetPassword: async (token, password) => {
-    try {
-      console.log('🔄 Resetting password');
-      const response = await api.put(`/api/auth/resetpassword/${token}`, { password });
-      return response;
-    } catch (error) {
-      console.error('❌ Reset password error:', error.message);
-      throw error;
-    }
-  },
-
-  // ✅ Change password
-  changePassword: async (passwordData) => {
-    try {
-      console.log('🔐 Changing password');
-      const response = await api.put('/api/auth/changepassword', passwordData);
-      return response;
-    } catch (error) {
-      console.error('❌ Change password error:', error.message);
-      throw error;
-    }
-  },
-
-  // ✅ Get current user - WITH DEBOUNCING
   getCurrentUser: async () => {
     try {
       console.log('👤 Getting current user');
       const response = await api.get('/api/auth/me');
-      return response;
+      return response.data;
     } catch (error) {
       console.error('❌ Get current user error:', error.message);
       
-      // If 401, clear storage
-      if (error.status === 401 && typeof window !== 'undefined') {
-        localStorage.removeItem('token');
-        localStorage.removeItem('agentic_ai_user');
+      // If 401, clear storage and redirect to login
+      if (error.status === 401) {
+        if (typeof window !== 'undefined') {
+          localStorage.removeItem('token');
+          localStorage.removeItem('agentic_ai_user');
+        }
       }
       
       throw error;
     }
   },
 
-  // ✅ Logout
   logout: () => {
     console.log('🚪 Logging out');
     if (typeof window !== 'undefined') {
       localStorage.removeItem('token');
       localStorage.removeItem('agentic_ai_user');
     }
+    return Promise.resolve({ success: true });
   },
 
-  // ==================== CHAT HISTORY METHODS ====================
+  changePassword: async (passwordData) => {
+    try {
+      console.log('🔐 Changing password');
+      const response = await api.put('/api/auth/changepassword', passwordData);
+      return response.data;
+    } catch (error) {
+      console.error('❌ Change password error:', error.message);
+      throw error;
+    }
+  },
 
-  // ✅ Save chat history
+  // ========== CHAT HISTORY ENDPOINTS ==========
   saveChat: async (chatData) => {
     try {
-      console.log('💾 Saving chat:', chatData.chatId?.substring(0, 10) + '...');
-      const response = await api.post('/api/auth/chats', chatData);
-      return response;
+      console.log('💾 Saving chat:', chatData.chatId);
+      const response = await api.post('/api/chats', chatData);
+      return response.data;
     } catch (error) {
       console.error('❌ Save chat error:', error.message);
-      
-      // Fallback to localStorage if API fails
-      if (typeof window !== 'undefined') {
-        try {
-          const userData = JSON.parse(localStorage.getItem('agentic_ai_user') || '{}');
-          const chatsKey = `chats_${userData.id}`;
-          const chats = JSON.parse(localStorage.getItem(chatsKey) || '[]');
-          
-          const existingChatIndex = chats.findIndex(chat => chat.chatId === chatData.chatId);
-          
-          if (existingChatIndex >= 0) {
-            chats[existingChatIndex] = chatData;
-            console.log('📱 Updated existing chat locally');
-          } else {
-            chats.push(chatData);
-            console.log('📱 Added new chat locally');
-          }
-          
-          localStorage.setItem(chatsKey, JSON.stringify(chats));
-          
-          return {
-            success: true,
-            message: 'Chat saved to local storage (offline mode)',
-            chatId: chatData.chatId,
-            localSave: true
-          };
-        } catch (localError) {
-          console.error('❌ Local storage save failed:', localError);
-        }
-      }
-      
       throw error;
     }
   },
 
-  // ✅ Get chat history - WITH CACHING
   getChats: async () => {
     try {
-      console.log('📚 Loading chats from server');
-      const response = await api.get('/api/auth/chats');
-      return response;
+      console.log('📚 Loading chats');
+      const response = await api.get('/api/chats');
+      return response.data;
     } catch (error) {
       console.error('❌ Get chats error:', error.message);
-      
-      // Fallback to localStorage if API fails
-      if (typeof window !== 'undefined') {
-        try {
-          const userData = JSON.parse(localStorage.getItem('agentic_ai_user') || '{}');
-          const chatsKey = `chats_${userData.id}`;
-          const chats = JSON.parse(localStorage.getItem(chatsKey) || '[]');
-          
-          console.log('📱 Loaded', chats.length, 'chats from local storage');
-          
-          return {
-            success: true,
-            chats: chats,
-            localData: true,
-            message: 'Loaded from local storage'
-          };
-        } catch (localError) {
-          console.error('❌ Local storage load failed:', localError);
-        }
-      }
-      
-      throw error;
-    }
-  },
-
-  // ✅ Delete chat
-  deleteChat: async (chatId) => {
-    try {
-      console.log('🗑️ Deleting chat:', chatId?.substring(0, 10) + '...');
-      const response = await api.delete(`/api/auth/chats/${chatId}`);
-      return response;
-    } catch (error) {
-      console.error('❌ Delete chat error:', error.message);
-      
-      // Fallback to localStorage if API fails
-      if (typeof window !== 'undefined') {
-        try {
-          const userData = JSON.parse(localStorage.getItem('agentic_ai_user') || '{}');
-          const chatsKey = `chats_${userData.id}`;
-          let chats = JSON.parse(localStorage.getItem(chatsKey) || '[]');
-          const initialLength = chats.length;
-          
-          chats = chats.filter(chat => chat.chatId !== chatId);
-          
-          if (chats.length < initialLength) {
-            localStorage.setItem(chatsKey, JSON.stringify(chats));
-            console.log('📱 Deleted chat from local storage');
-            
-            return {
-              success: true,
-              message: 'Chat deleted from local storage',
-              localDelete: true
-            };
-          }
-        } catch (localError) {
-          console.error('❌ Local storage delete failed:', localError);
-        }
-      }
-      
-      throw error;
-    }
-  },
-
-  // ✅ Test connection to backend
-  testConnection: async () => {
-    try {
-      console.log('🔌 Testing backend connection...');
-      
-      // Only test if we haven't tested recently
-      const now = Date.now();
-      const lastTest = localStorage.getItem('last_connection_test');
-      const fiveMinutesAgo = now - 5 * 60 * 1000;
-      
-      if (lastTest && parseInt(lastTest) > fiveMinutesAgo) {
-        console.log('⏳ Using recent connection test result');
-        return {
-          success: true,
-          message: 'Using cached connection test',
-          cached: true
-        };
-      }
-      
-      const response = await api.get('/');
-      localStorage.setItem('last_connection_test', now.toString());
-      
-      return {
-        success: true,
-        message: 'Backend connection successful',
-        data: response
-      };
-    } catch (error) {
-      console.error('❌ Connection test failed:', error.message);
+      // Return empty array if error
       return {
         success: false,
-        error: error.message
+        chats: [],
+        message: error.message
+      };
+    }
+  },
+
+  deleteChat: async (chatId) => {
+    try {
+      console.log('🗑️ Deleting chat:', chatId);
+      const response = await api.delete(`/api/chats/${chatId}`);
+      return response.data;
+    } catch (error) {
+      console.error('❌ Delete chat error:', error.message);
+      throw error;
+    }
+  },
+
+  // ========== AGENTIC AI ENDPOINTS ==========
+  
+  // Check Agentic status
+  getStatus: async () => {
+    try {
+      console.log('🤖 Checking Agentic AI status');
+      const response = await api.get('/api/agentic/status');
+      return response.data;
+    } catch (error) {
+      console.error('❌ Agentic status error:', error.message);
+      return {
+        success: false,
+        model_initialized: false,
+        model_name: "Not connected",
+        systems_count: 0,
+        available_systems: [],
+        message: error.message
+      };
+    }
+  },
+
+  // Chat with Agentic AI
+  chat: async (message, history = [], file_paths = {}) => {
+    try {
+      console.log('💬 Sending chat to Agentic AI');
+      const response = await api.post('/api/agentic/chat', {
+        message,
+        history,
+        file_paths
+      });
+      return response.data;
+    } catch (error) {
+      console.error('❌ Agentic chat error:', error.message);
+      
+      // Return a fallback response
+      return {
+        success: false,
+        response: "Sorry, I'm having trouble connecting to the AI service. Please try again.",
+        data: null,
+        file_outputs: [],
+        message: error.message
+      };
+    }
+  },
+
+  // Upload file to Agentic AI
+  uploadFile: async (file) => {
+    try {
+      console.log('📤 Uploading file:', file.name);
+      
+      const formData = new FormData();
+      formData.append('file', file);
+      
+      const response = await api.post('/api/agentic/upload', formData, {
+        headers: {
+          'Content-Type': 'multipart/form-data',
+        },
+      });
+      
+      return response.data;
+    } catch (error) {
+      console.error('❌ File upload error:', error.message);
+      throw error;
+    }
+  },
+
+  // Process files with Agentic AI
+  processFiles: async (files, query = "Process these files") => {
+    try {
+      console.log('⚙️ Processing files:', files.length);
+      
+      const formData = new FormData();
+      files.forEach((file, index) => {
+        formData.append(`file${index}`, file);
+      });
+      formData.append('query', query);
+      
+      const response = await api.post('/api/agentic/process', formData, {
+        headers: {
+          'Content-Type': 'multipart/form-data',
+        },
+      });
+      
+      return response.data;
+    } catch (error) {
+      console.error('❌ Process files error:', error.message);
+      throw error;
+    }
+  },
+
+  // Test chat endpoint
+  testChat: async () => {
+    try {
+      console.log('🧪 Testing chat endpoint');
+      const response = await api.get('/api/agentic/test');
+      return response.data;
+    } catch (error) {
+      console.error('❌ Test chat error:', error.message);
+      throw error;
+    }
+  },
+
+  // Get available agent systems
+  getAvailableSystems: async () => {
+    try {
+      console.log('🤖 Getting available agent systems');
+      const response = await api.get('/api/agentic/systems');
+      return response.data;
+    } catch (error) {
+      console.error('❌ Get systems error:', error.message);
+      return {
+        success: false,
+        systems: [],
+        message: error.message
+      };
+    }
+  },
+
+  // Clear chat history
+  clearChats: async () => {
+    try {
+      console.log('🧹 Clearing all chats');
+      const response = await api.delete('/api/chats');
+      return response.data;
+    } catch (error) {
+      console.error('❌ Clear chats error:', error.message);
+      throw error;
+    }
+  },
+
+  // Update user profile
+  updateProfile: async (profileData) => {
+    try {
+      console.log('👤 Updating profile');
+      const response = await api.put('/api/auth/profile', profileData);
+      
+      // Update localStorage if successful
+      if (response.data.success && response.data.user) {
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('agentic_ai_user', JSON.stringify(response.data.user));
+        }
+      }
+      
+      return response.data;
+    } catch (error) {
+      console.error('❌ Update profile error:', error.message);
+      throw error;
+    }
+  },
+
+  // Forgot password
+  forgotPassword: async (email) => {
+    try {
+      console.log('📧 Sending password reset to:', email);
+      const response = await api.post('/api/auth/forgot-password', { email });
+      return response.data;
+    } catch (error) {
+      console.error('❌ Forgot password error:', error.message);
+      throw error;
+    }
+  },
+
+  // Reset password
+  resetPassword: async (token, newPassword) => {
+    try {
+      console.log('🔄 Resetting password');
+      const response = await api.post('/api/auth/reset-password', { token, newPassword });
+      return response.data;
+    } catch (error) {
+      console.error('❌ Reset password error:', error.message);
+      throw error;
+    }
+  },
+
+  // Verify email
+  verifyEmail: async (token) => {
+    try {
+      console.log('✅ Verifying email');
+      const response = await api.post('/api/auth/verify-email', { token });
+      return response.data;
+    } catch (error) {
+      console.error('❌ Verify email error:', error.message);
+      throw error;
+    }
+  },
+
+  // Resend verification email
+  resendVerification: async (email) => {
+    try {
+      console.log('📧 Resending verification email to:', email);
+      const response = await api.post('/api/auth/resend-verification', { email });
+      return response.data;
+    } catch (error) {
+      console.error('❌ Resend verification error:', error.message);
+      throw error;
+    }
+  },
+
+  // Get system statistics
+  getStats: async () => {
+    try {
+      console.log('📊 Getting system statistics');
+      const response = await api.get('/api/stats');
+      return response.data;
+    } catch (error) {
+      console.error('❌ Get stats error:', error.message);
+      return {
+        success: false,
+        stats: {},
+        message: error.message
       };
     }
   }
 };
 
-// ==================== HELPER FUNCTIONS ====================
-function getAuthErrorMessage(error, action) {
-  const status = error.response?.status;
-  const data = error.response?.data;
-  
-  if (status === 400) {
-    return data?.message || `Invalid request for ${action}.`;
-  }
-  
-  if (status === 401) {
-    return action === 'login' 
-      ? 'Invalid email or password.'
-      : 'Not authorized.';
-  }
-  
-  if (status === 404) {
-    return `API endpoint not found.`;
-  }
-  
-  if (status === 409) {
-    return action === 'register'
-      ? 'Email already exists.'
-      : 'Conflict occurred.';
-  }
-  
-  if (status === 500) {
-    return 'Server error.';
-  }
-  
-  if (error.code === 'ECONNABORTED') {
-    return 'Request timeout.';
-  }
-  
-  if (error.code === 'ERR_NETWORK') {
-    return 'Cannot connect to server.';
-  }
-  
-  return error.message || `Error during ${action}.`;
-}
+// For backward compatibility - Export authAPI as an alias
+export const authAPI = agenticAPI;
 
-// ==================== DEFAULT EXPORT ====================
-export default api;
+// Default export
+export default agenticAPI;
