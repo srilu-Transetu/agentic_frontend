@@ -1,4 +1,4 @@
-// services/api.js
+// frontend/services/api.js - FINAL CORRECTED VERSION
 import axios from 'axios';
 
 // ==================== SINGLE BACKEND URL ====================
@@ -16,14 +16,17 @@ const api = axios.create({
   withCredentials: false,
 });
 
-// Request interceptor
+// Request interceptor - FIXED TO ADD TOKEN PROPERLY
 api.interceptors.request.use(
   (config) => {
     // Add authorization token if exists
     if (typeof window !== 'undefined') {
       const token = localStorage.getItem('token');
       if (token) {
+        console.log('🔑 Adding token to request:', config.url);
         config.headers.Authorization = `Bearer ${token}`;
+      } else {
+        console.log('⚠️ No token found for request:', config.url);
       }
     }
     
@@ -35,11 +38,9 @@ api.interceptors.request.use(
   }
 );
 
-// Response interceptor - Modified to handle response properly
+// Response interceptor
 api.interceptors.response.use(
   (response) => {
-    // Return the full response, not just response.data
-    // This preserves status codes and headers
     return response;
   },
   (error) => {
@@ -52,6 +53,7 @@ api.interceptors.response.use(
 
     // Handle 401 Unauthorized
     if (error.response?.status === 401) {
+      console.log('🔒 401 Unauthorized - clearing storage');
       if (typeof window !== 'undefined') {
         localStorage.removeItem('token');
         localStorage.removeItem('agentic_ai_user');
@@ -191,44 +193,82 @@ export const agenticAPI = {
     }
   },
 
-
-// ========== CHAT HISTORY ENDPOINTS ==========
+  // ========== CHAT HISTORY ENDPOINTS (USING CHATROUTES.JS) ==========
 saveChat: async (chatData) => {
   try {
     console.log('💾 Saving chat:', chatData.chatId);
-    const response = await api.post('/api/auth/chats', chatData); // FIXED URL
+    
+    // REQUIRED: Ensure chatId is provided
+    if (!chatData.chatId) {
+      console.error('❌ chatId is required but not provided');
+      return {
+        success: false,
+        message: 'chatId is required',
+        status: 400
+      };
+    }
+    
+    // Format data for backend
+    const formattedData = {
+      chatId: chatData.chatId,
+      title: chatData.title || 'New Chat',
+      messages: Array.isArray(chatData.messages) ? chatData.messages : [],
+      files: Array.isArray(chatData.files) ? chatData.files : [],
+      date: chatData.date || new Date().toLocaleDateString('en-US', { 
+        month: 'short', 
+        day: 'numeric' 
+      }),
+      time: chatData.time || new Date().toLocaleTimeString('en-US', { 
+        hour: '2-digit', 
+        minute: '2-digit' 
+      })
+    };
+    
+    console.log('📤 Sending chat data:', formattedData);
+    
+    const response = await api.post('/api/auth/chats', formattedData);
+    console.log('✅ Save chat response:', response.data);
     return response.data;
   } catch (error) {
-    console.error('❌ Save chat error:', error.message);
-    throw error;
-  }
-},
-
-getChats: async () => {
-  try {
-    console.log('📚 Loading chats');
-    const response = await api.get('/api/auth/chats'); // FIXED URL
-    return response.data;
-  } catch (error) {
-    console.error('❌ Get chats error:', error.message);
+    console.error('❌ Save chat error:', error);
+    
+    // Don't throw - return failure instead
     return {
       success: false,
-      chats: [],
-      message: error.message
+      message: error.message || 'Failed to save chat',
+      status: error.status || 500,
+      data: error.data
     };
   }
 },
 
-deleteChat: async (chatId) => {
-  try {
-    console.log('🗑️ Deleting chat:', chatId);
-    const response = await api.delete(`/api/auth/chats/${chatId}`); // FIXED URL
-    return response.data;
-  } catch (error) {
-    console.error('❌ Delete chat error:', error.message);
-    throw error;
-  }
-},
+  getChats: async () => {
+    try {
+      console.log('📚 Loading chats');
+      const response = await api.get('/api/auth/chats');
+      return response.data;
+    } catch (error) {
+      console.error('❌ Get chats error:', error.message);
+      
+      // Return empty chats on error instead of throwing
+      return {
+        success: false,
+        chats: [],
+        message: error.message
+      };
+    }
+  },
+
+  deleteChat: async (chatId) => {
+    try {
+      console.log('🗑️ Deleting chat:', chatId);
+      const response = await api.delete(`/api/auth/chats/${chatId}`);
+      return response.data;
+    } catch (error) {
+      console.error('❌ Delete chat error:', error.message);
+      throw error;
+    }
+  },
 
   // ========== AGENTIC AI ENDPOINTS ==========
   
@@ -250,20 +290,23 @@ deleteChat: async (chatId) => {
     }
   },
 
-  // Chat with Agentic AI
+  // Chat with Agentic AI - UPDATED
   chat: async (message, history = [], file_paths = {}) => {
     try {
-      console.log('💬 Sending chat to Agentic AI');
+      console.log('💬 Sending chat to Agentic AI:', message.substring(0, 50));
+      
+      // Use message (not query) for your Express backend
       const response = await api.post('/api/agentic/chat', {
-        message,
+        message, // Your Express backend expects "message"
         history,
         file_paths
       });
+      
       return response.data;
     } catch (error) {
       console.error('❌ Agentic chat error:', error.message);
       
-      // Return a fallback response
+      // Return a user-friendly error response
       return {
         success: false,
         response: "Sorry, I'm having trouble connecting to the AI service. Please try again.",
@@ -274,50 +317,27 @@ deleteChat: async (chatId) => {
     }
   },
 
-  // Upload file to Agentic AI
-  uploadFile: async (file) => {
-    try {
-      console.log('📤 Uploading file:', file.name);
-      
-      const formData = new FormData();
-      formData.append('file', file);
-      
-      const response = await api.post('/api/agentic/upload', formData, {
-        headers: {
-          'Content-Type': 'multipart/form-data',
-        },
-      });
-      
-      return response.data;
-    } catch (error) {
-      console.error('❌ File upload error:', error.message);
-      throw error;
-    }
-  },
-
-  // Process files with Agentic AI
-  processFiles: async (files, query = "Process these files") => {
-    try {
-      console.log('⚙️ Processing files:', files.length);
-      
-      const formData = new FormData();
-      files.forEach((file, index) => {
-        formData.append(`file${index}`, file);
-      });
-      formData.append('query', query);
-      
-      const response = await api.post('/api/agentic/process', formData, {
-        headers: {
-          'Content-Type': 'multipart/form-data',
-        },
-      });
-      
-      return response.data;
-    } catch (error) {
-      console.error('❌ Process files error:', error.message);
-      throw error;
-    }
-  },
+// In api.js - Update uploadFile function
+uploadFile: async (file) => {
+  try {
+    console.log('📤 Uploading file:', file.name);
+    
+    const formData = new FormData();
+    formData.append('file', file);
+    
+    const response = await api.post('/api/agentic/upload', formData, {
+      headers: {
+        'Content-Type': 'multipart/form-data',
+      },
+    });
+    
+    console.log('📤 Upload response:', response.data);
+    return response.data;
+  } catch (error) {
+    console.error('❌ File upload error:', error);
+    throw error;
+  }
+},
 
   // Test chat endpoint
   testChat: async () => {
@@ -329,122 +349,10 @@ deleteChat: async (chatId) => {
       console.error('❌ Test chat error:', error.message);
       throw error;
     }
-  },
-
-  // Get available agent systems
-  getAvailableSystems: async () => {
-    try {
-      console.log('🤖 Getting available agent systems');
-      const response = await api.get('/api/agentic/systems');
-      return response.data;
-    } catch (error) {
-      console.error('❌ Get systems error:', error.message);
-      return {
-        success: false,
-        systems: [],
-        message: error.message
-      };
-    }
-  },
-
-  // Clear chat history
-  clearChats: async () => {
-    try {
-      console.log('🧹 Clearing all chats');
-      const response = await api.delete('/api/chats');
-      return response.data;
-    } catch (error) {
-      console.error('❌ Clear chats error:', error.message);
-      throw error;
-    }
-  },
-
-  // Update user profile
-  updateProfile: async (profileData) => {
-    try {
-      console.log('👤 Updating profile');
-      const response = await api.put('/api/auth/profile', profileData);
-      
-      // Update localStorage if successful
-      if (response.data.success && response.data.user) {
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('agentic_ai_user', JSON.stringify(response.data.user));
-        }
-      }
-      
-      return response.data;
-    } catch (error) {
-      console.error('❌ Update profile error:', error.message);
-      throw error;
-    }
-  },
-
-  // Forgot password
-  forgotPassword: async (email) => {
-    try {
-      console.log('📧 Sending password reset to:', email);
-      const response = await api.post('/api/auth/forgot-password', { email });
-      return response.data;
-    } catch (error) {
-      console.error('❌ Forgot password error:', error.message);
-      throw error;
-    }
-  },
-
-  // Reset password
-  resetPassword: async (token, newPassword) => {
-    try {
-      console.log('🔄 Resetting password');
-      const response = await api.post('/api/auth/reset-password', { token, newPassword });
-      return response.data;
-    } catch (error) {
-      console.error('❌ Reset password error:', error.message);
-      throw error;
-    }
-  },
-
-  // Verify email
-  verifyEmail: async (token) => {
-    try {
-      console.log('✅ Verifying email');
-      const response = await api.post('/api/auth/verify-email', { token });
-      return response.data;
-    } catch (error) {
-      console.error('❌ Verify email error:', error.message);
-      throw error;
-    }
-  },
-
-  // Resend verification email
-  resendVerification: async (email) => {
-    try {
-      console.log('📧 Resending verification email to:', email);
-      const response = await api.post('/api/auth/resend-verification', { email });
-      return response.data;
-    } catch (error) {
-      console.error('❌ Resend verification error:', error.message);
-      throw error;
-    }
-  },
-
-  // Get system statistics
-  getStats: async () => {
-    try {
-      console.log('📊 Getting system statistics');
-      const response = await api.get('/api/stats');
-      return response.data;
-    } catch (error) {
-      console.error('❌ Get stats error:', error.message);
-      return {
-        success: false,
-        stats: {},
-        message: error.message
-      };
-    }
   }
 };
 
-// For backward compatibility - Export authAPI as an alias
+// For backward compatibility
 export const authAPI = agenticAPI;
 
 // Default export

@@ -1,7 +1,7 @@
 'use client'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
-import { agenticAPI } from '@/services/api'
+import agenticAPI from '@/services/api'
 import { 
   MessageSquare, Search, Plus, Send, Upload,
   FileText, X, Menu, MoreVertical, Edit2, Share2, Trash2,
@@ -19,7 +19,6 @@ export default function DashboardPage() {
   const [chats, setChats] = useState([])
   const [currentChat, setCurrentChat] = useState(null)
   const [selectedFiles, setSelectedFiles] = useState([])
-  const [uploadedFiles, setUploadedFiles] = useState([])
   const fileInputRef = useRef(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [editingId, setEditingId] = useState(null)
@@ -62,7 +61,7 @@ export default function DashboardPage() {
     };
   }, []);
 
-// In your frontend dashboard, change the chat functions to:
+// In dashboard.js, update the saveChatToServer function:
 const saveChatToServer = useCallback(async (chat) => {
   if (!chat || !user.id || isSaving) return;
   
@@ -70,65 +69,48 @@ const saveChatToServer = useCallback(async (chat) => {
   try {
     console.log('💾 Saving chat to server:', chat.chatId);
     
-    // Save to server
-    const response = await agenticAPI.saveChat(chat);
+    // Extract just filenames from file objects
+    const extractFilenames = (filesArray) => {
+      if (!Array.isArray(filesArray)) return [];
+      return filesArray.map(file => {
+        if (typeof file === 'string') return file;
+        if (file && typeof file === 'object') {
+          return file.name || file.filename || String(file);
+        }
+        return '';
+      }).filter(f => f && f.trim() !== '');
+    };
     
-    if (response.success) {
-      console.log('✅ Chat saved successfully');
-      
-      // Also save to localStorage as cache
-      const localChats = localStorage.getItem(`chats_${user.id}`);
-      let updatedChats = [];
-      
-      if (localChats) {
-        updatedChats = JSON.parse(localChats);
-        const existingIndex = updatedChats.findIndex(c => c.chatId === chat.chatId);
-        
-        if (existingIndex >= 0) {
-          updatedChats[existingIndex] = chat;
-        } else {
-          updatedChats.unshift(chat);
-        }
-      } else {
-        updatedChats = [chat];
-      }
-      
-      localStorage.setItem(`chats_${user.id}`, JSON.stringify(updatedChats));
-      
-      // Update state
-      setChats(prevChats => {
-        const existingIndex = prevChats.findIndex(c => c.chatId === chat.chatId);
-        if (existingIndex >= 0) {
-          const newChats = [...prevChats];
-          newChats[existingIndex] = chat;
-          return newChats;
-        } else {
-          return [chat, ...prevChats];
-        }
-      });
-    }
+    // Prepare data exactly as backend expects
+    const chatDataForServer = {
+      chatId: chat.chatId,
+      title: chat.title || 'New Chat',
+      messages: chat.messages?.map(msg => ({
+        text: msg.text,
+        isUser: msg.isUser,
+        timestamp: msg.timestamp,
+        files: extractFilenames(msg.files)  // Send only filenames
+      })) || [],
+      files: extractFilenames(chat.files),  // Send only filenames
+      date: chat.date,
+      time: chat.time,
+      userId: user.id
+    };
+    
+    console.log('📤 Sending chat data:', chatDataForServer);
+    
+    const response = await agenticAPI.saveChat(chatDataForServer);
+    console.log('✅ Save chat response:', response.data);
+    return response.data;
   } catch (error) {
-    console.error('❌ Error saving chat:', error);
-    // Fallback to localStorage
-    const localChats = localStorage.getItem(`chats_${user.id}`);
-    let updatedChats = [];
+    console.error('❌ Save chat error:', error);
     
-    if (localChats) {
-      updatedChats = JSON.parse(localChats);
-      const existingIndex = updatedChats.findIndex(c => c.chatId === chat.chatId);
-      
-      if (existingIndex >= 0) {
-        updatedChats[existingIndex] = chat;
-      } else {
-        updatedChats.unshift(chat);
-      }
-    } else {
-      updatedChats = [chat];
-    }
-    
-    localStorage.setItem(`chats_${user.id}`, JSON.stringify(updatedChats));
-  } finally {
-    setIsSaving(false);
+    return {
+      success: false,
+      message: error.message || 'Failed to save chat',
+      status: error.status || 500,
+      data: error.data
+    };
   }
 }, [user.id, isSaving]);
 
@@ -226,60 +208,101 @@ const saveChatToServer = useCallback(async (chat) => {
   }, [router])
 
   // Load chat history
-  const loadChatHistory = useCallback(async () => {
-    if (!user.id || isLoading) return
+// Load chat history
+const loadChatHistory = useCallback(async () => {
+  if (!user.id || isLoading) return;
+  
+  // Remove the guard that was preventing the function from running
+  // when loadingChats was true
+  
+  console.log('📚 Loading chat history...');
+  setLoadingChats(true);
+  
+  try {
+    const lastChatLoad = localStorage.getItem('chat_last_load');
+    const tenMinutesAgo = Date.now() - 10 * 60 * 1000;
     
-    if (loadingChats) {
-      console.log('⏳ Chat history already loading, skipping...');
-      return;
-    }
-    
-    setLoadingChats(true)
-    try {
-      console.log('📚 Loading chat history...');
+    // Check if we should fetch from server (cache is older than 10 minutes)
+    if (!lastChatLoad || parseInt(lastChatLoad) < tenMinutesAgo) {
+      console.log('🔄 Fetching chats from server (cache expired)');
+      const response = await agenticAPI.getChats();
       
-      const lastChatLoad = localStorage.getItem('chat_last_load')
-      const tenMinutesAgo = Date.now() - 10 * 60 * 1000
+      if (response.success && response.chats) {
+        const sortedChats = response.chats.sort((a, b) => 
+          new Date(b.lastUpdated) - new Date(a.lastUpdated)
+        );
+        
+        console.log('✅ Loaded', sortedChats.length, 'chats from server');
+        setChats(sortedChats);
+        
+        // Save to localStorage
+        localStorage.setItem(`chats_${user.id}`, JSON.stringify(sortedChats));
+        localStorage.setItem('chat_last_load', Date.now().toString());
+        
+        // Set current chat if none is selected
+        if (sortedChats.length > 0 && !currentChat) {
+          setCurrentChat(sortedChats[0]);
+        }
+      } else {
+        console.log('⚠️ No chats from server, trying cache');
+        throw new Error('No chats from server');
+      }
+    } else {
+      // Use cached data
+      const localChats = localStorage.getItem(`chats_${user.id}`);
       
-      if (!lastChatLoad || parseInt(lastChatLoad) < tenMinutesAgo) {
-        const response = await agenticAPI.getChats()
+      if (localChats) {
+        const parsedChats = JSON.parse(localChats);
+        console.log('✅ Loaded', parsedChats.length, 'chats from cache');
+        setChats(parsedChats);
+        
+        if (parsedChats.length > 0 && !currentChat) {
+          setCurrentChat(parsedChats[0]);
+        }
+      } else {
+        console.log('📭 No chats found in cache, trying server');
+        // Try server if no cache
+        const response = await agenticAPI.getChats();
         if (response.success && response.chats) {
           const sortedChats = response.chats.sort((a, b) => 
             new Date(b.lastUpdated) - new Date(a.lastUpdated)
-          )
-          setChats(sortedChats)
-          localStorage.setItem(`chats_${user.id}`, JSON.stringify(sortedChats))
-          localStorage.setItem('chat_last_load', Date.now().toString())
+          );
+          
+          console.log('✅ Loaded', sortedChats.length, 'chats from server');
+          setChats(sortedChats);
+          localStorage.setItem(`chats_${user.id}`, JSON.stringify(sortedChats));
+          localStorage.setItem('chat_last_load', Date.now().toString());
           
           if (sortedChats.length > 0 && !currentChat) {
-            setCurrentChat(sortedChats[0])
+            setCurrentChat(sortedChats[0]);
           }
-          console.log('✅ Loaded', sortedChats.length, 'chats from server');
-        }
-      } else {
-        const localChats = localStorage.getItem(`chats_${user.id}`)
-        if (localChats) {
-          const parsedChats = JSON.parse(localChats)
-          setChats(parsedChats)
-          
-          if (parsedChats.length > 0 && !currentChat) {
-            setCurrentChat(parsedChats[0])
-          }
-          console.log('✅ Loaded', parsedChats.length, 'chats from cache');
         } else {
-          console.log('📭 No chats found in cache');
+          console.log('📭 No chats available');
+          setChats([]);
         }
       }
-    } catch (error) {
-      console.error('❌ Error loading chat history:', error)
-      const localChats = localStorage.getItem(`chats_${user.id}`)
-      if (localChats) {
-        setChats(JSON.parse(localChats))
-      }
-    } finally {
-      setLoadingChats(false)
     }
-  }, [user.id, currentChat, loadingChats, isLoading])
+  } catch (error) {
+    console.error('❌ Error loading chat history:', error);
+    
+    // Fallback to localStorage if available
+    const localChats = localStorage.getItem(`chats_${user.id}`);
+    if (localChats) {
+      console.log('🔄 Falling back to localStorage');
+      const parsedChats = JSON.parse(localChats);
+      setChats(parsedChats);
+      
+      if (parsedChats.length > 0 && !currentChat) {
+        setCurrentChat(parsedChats[0]);
+      }
+    } else {
+      console.log('📭 No chats available in fallback');
+      setChats([]);
+    }
+  } finally {
+    setLoadingChats(false);
+  }
+}, [user.id, currentChat, isLoading]);
 
   // Check Agentic backend status
   const checkAgenticStatus = useCallback(async () => {
@@ -307,16 +330,18 @@ const saveChatToServer = useCallback(async (chat) => {
   }, [loadUserData]);
 
   // Load chats when user is loaded
-  useEffect(() => {
-    if (user.id && !isLoading) {
-      console.log('👤 User loaded, loading chats');
-      const timer = setTimeout(() => {
-        loadChatHistory();
-      }, 1000);
-      
-      return () => clearTimeout(timer);
-    }
-  }, [user.id, loadChatHistory, isLoading]);
+useEffect(() => {
+  if (user.id && !isLoading) {
+    console.log('👤 User loaded, loading chats');
+    
+    // Use a short delay to ensure everything is ready
+    const timer = setTimeout(() => {
+      loadChatHistory();
+    }, 100);
+    
+    return () => clearTimeout(timer);
+  }
+}, [user.id, loadChatHistory, isLoading]);
 
   // Check Agentic status
   useEffect(() => {
@@ -397,144 +422,234 @@ const saveChatToServer = useCallback(async (chat) => {
     }
   }
 
-  // Handle file upload to Agentic backend
-  const handleFileUploadToAgentic = async (files) => {
-    const uploaded = [];
-    
-    for (const file of files) {
-      try {
-        setProcessingStatus(`Uploading ${file.name}...`);
-        // For now, simulate upload since we don't have upload endpoint
-        uploaded.push({
-          name: file.name,
-          path: `/uploads/${Date.now()}_${file.name}`,
-          type: file.type
-        });
-      } catch (error) {
-        console.error(`Failed to upload ${file.name}:`, error);
-        alert(`File upload is not available yet. Using simulated upload.`);
-      }
-    }
-    
-    setUploadedFiles(prev => [...prev, ...uploaded]);
-    return uploaded;
-  }
-
-  // Handle sending message to Agentic backend
-  const handleSendMessage = async () => {
-    if ((!message.trim() && selectedFiles.length === 0) || isProcessing) return;
-
-    setIsProcessing(true);
-    setProcessingStatus('Processing your request...');
-
+// REPLACE the handleFileUploadToAgentic function with this:
+const handleFileUploadToAgentic = async (files, chatId) => {
+  const uploaded = [];
+  
+  for (const file of files) {
     try {
-      // Upload files if any selected
-      let filePaths = {};
-      if (selectedFiles.length > 0) {
-        const uploaded = await handleFileUploadToAgentic(selectedFiles);
-        uploaded.forEach(file => {
-          filePaths[file.name] = file.path;
-        });
-        setSelectedFiles([]);
-      }
-
-      // Prepare conversation history
-      const history = (currentChat?.messages || []).map(msg => ({
-        role: msg.isUser ? 'user' : 'assistant',
-        content: msg.text,
-        timestamp: msg.timestamp || new Date().toISOString()
-      }));
-
-      // Add user message to UI immediately
-      const userMessage = {
-        text: message || (selectedFiles.length > 0 ? "Process these files" : ""),
-        files: selectedFiles.map(f => f.name),
-        isUser: true,
-        timestamp: new Date().toISOString()
-      };
-
-      // Send to Agentic backend
-      setProcessingStatus('Analyzing with AI agents...');
-      const response = await agenticAPI.chat(
-        message || (selectedFiles.length > 0 ? "Process these files" : ""),
-        history,
-        filePaths
-      );
-
-      // Create AI response
-      const aiResponse = {
-        text: response.response || "I've processed your request.",
-        isUser: false,
-        timestamp: new Date().toISOString(),
-        agentData: response.data,
-        fileOutputs: response.file_outputs
-      };
-
-      // Update chat
-      const updatedChat = {
-        ...currentChat,
-        messages: [...(currentChat?.messages || []), userMessage, aiResponse],
-        files: [...(currentChat?.files || []), ...Object.keys(filePaths)],
-        lastUpdated: new Date().toISOString()
-      };
-
-      setCurrentChat(updatedChat);
+      setProcessingStatus(`Uploading ${file.name}...`);
+      const response = await agenticAPI.uploadFile(file);
       
-      // Update chat list
-      const updatedChats = chats.map(chat => 
-        chat.chatId === updatedChat.chatId ? updatedChat : chat
-      );
-      setChats(updatedChats);
-
-      // Auto-generate title for new chats
-      if (!currentChat || currentChat.title === 'New Chat') {
-        const suggestedTitle = `Chat ${new Date().toLocaleString()}`;
-        const titledChat = { ...updatedChat, title: suggestedTitle };
-        setCurrentChat(titledChat);
-        setChats(updatedChats.map(chat => 
-          chat.chatId === titledChat.chatId ? titledChat : chat
-        ));
+      console.log('📤 Upload response:', response);
+      
+      if (response.success && response.file) {
+        // IMPORTANT: Use the saved filename, not the full path
+        const savedFilename = response.file.saved_name || response.file.filename;
+        
+        uploaded.push({
+          name: response.file.original_name,
+          filename: savedFilename,  // Store just the filename
+          serverPath: response.file.path,
+          type: response.file.mimetype,
+          size: response.file.size,
+          uploadedAt: response.file.uploaded_at
+        });
+        
+        console.log(`✅ File uploaded: ${response.file.original_name} -> ${savedFilename}`);
       }
-
     } catch (error) {
-      console.error('Error processing request:', error);
-      alert(`Error: ${error.message}`);
-    } finally {
-      setIsProcessing(false);
-      setProcessingStatus('');
-      setMessage('');
+      console.error(`❌ Failed to upload ${file.name}:`, error);
+      alert(`Failed to upload ${file.name}: ${error.message}`);
     }
   }
+  
+  return uploaded;
+}
 
-  const handleNewChat = () => {
-    const newChat = {
-      chatId: `chat_${Date.now()}_${user.id}`,
-      title: 'New Chat',
-      date: new Date().toLocaleDateString('en-US', { 
-        month: 'short', 
-        day: 'numeric' 
-      }),
-      time: new Date().toLocaleTimeString('en-US', { 
-        hour: '2-digit', 
-        minute: '2-digit' 
-      }),
-      messages: [],
-      files: [],
-      lastUpdated: new Date().toISOString(),
-      userId: user.id
+// REPLACE the entire handleSendMessage function (lines 275-400) with:
+
+const handleSendMessage = async () => {
+  if ((!message.trim() && selectedFiles.length === 0) || isProcessing) return;
+
+  setIsProcessing(true);
+  setProcessingStatus('Processing your request...');
+
+  try {
+    // Upload files if any selected
+    let filePaths = {};
+    let uploadedFiles = [];
+    
+   if (selectedFiles.length > 0) {
+  setProcessingStatus('Uploading files...');
+  uploadedFiles = await handleFileUploadToAgentic(selectedFiles, currentChat?.chatId);
+  
+  // Create file_paths object - JUST USE FILENAME
+  uploadedFiles.forEach(file => {
+    // Use just the filename, not the path
+    filePaths[file.name] = file.filename; // This should be like "1742276832345-test.txt"
+  });
+  
+  console.log('📁 Files for AI processing:', {
+    count: uploadedFiles.length,
+    filePaths: filePaths,
+    files: uploadedFiles.map(f => ({
+      original: f.name,
+      saved: f.filename
+    }))
+  });
+}
+
+    // Prepare conversation history
+    const history = (currentChat?.messages || []).map(msg => ({
+      role: msg.isUser ? 'user' : 'assistant',
+      content: msg.text,
+      timestamp: msg.timestamp || new Date().toISOString()
+    }));
+
+    // Add user message to UI immediately
+    const userMessage = {
+      text: message || (uploadedFiles.length > 0 ? 
+        `Uploaded ${uploadedFiles.length} file(s): ${uploadedFiles.map(f => f.name).join(', ')}` : 
+        ""),
+      files: uploadedFiles,
+      isUser: true,
+      timestamp: new Date().toISOString()
+    };
+
+    // Update chat with user message immediately
+    const chatWithUserMessage = {
+      ...currentChat,
+      messages: [...(currentChat?.messages || []), userMessage],
+      lastUpdated: new Date().toISOString()
     };
     
-    const updatedChats = [newChat, ...chats];
-    setChats(updatedChats);
-    setCurrentChat(newChat);
-    setEditingId(newChat.chatId);
-    setEditTitle('');
-  }
+    if (uploadedFiles.length > 0) {
+      chatWithUserMessage.uploadedFiles = [
+        ...(currentChat?.uploadedFiles || []),
+        ...uploadedFiles
+      ];
+    }
+    
+    setCurrentChat(chatWithUserMessage);
 
-  const handleSelectChat = (chat) => {
-    setCurrentChat(chat);
-    setEditingId(null);
+    // Send to Agentic backend
+    setProcessingStatus('Analyzing with AI agents...');
+    
+    const chatMessage = message || 
+      (uploadedFiles.length > 0 ? 
+        `Please analyze these ${uploadedFiles.length} file(s)` : 
+        "");
+    
+    console.log('💬 Sending to Agentic AI:', {
+      message: chatMessage,
+      filePaths: filePaths, // Check this in console
+      historyLength: history.length
+    });
+
+    // Make the chat request
+    const response = await agenticAPI.chat(chatMessage, history, filePaths);
+    
+    console.log('🤖 Agentic Response:', response);
+
+    // FIX: Handle both response structures
+    const aiResponse = {
+      text: response.response || response.message || 
+            (response.success ? "I've processed your files." : "Failed to process request"),
+      isUser: false,
+      timestamp: new Date().toISOString(),
+      agentData: response.data || {},
+      fileOutputs: response.file_outputs || []
+    };
+
+    // Update chat with AI response
+    const updatedChat = {
+      ...chatWithUserMessage,
+      messages: [...chatWithUserMessage.messages, aiResponse],
+      lastUpdated: new Date().toISOString()
+    };
+
+    setCurrentChat(updatedChat);
+    
+    // Update chat list
+    const updatedChats = chats.map(chat => 
+      chat.chatId === updatedChat.chatId ? updatedChat : chat
+    );
+    setChats(updatedChats);
+
+    // Save to backend
+    await saveChatToServer(updatedChat);
+
+    // Auto-generate title for new chats
+    if (!currentChat || currentChat.title === 'New Chat') {
+      const suggestedTitle = message.substring(0, 30) || 
+        `${uploadedFiles.length} file(s) analysis`;
+      const titledChat = { 
+        ...updatedChat, 
+        title: suggestedTitle + (message.length > 30 ? '...' : '')
+      };
+      setCurrentChat(titledChat);
+      
+      const titledChats = updatedChats.map(chat => 
+        chat.chatId === titledChat.chatId ? titledChat : chat
+      );
+      setChats(titledChats);
+      
+      // Save with new title
+      await saveChatToServer(titledChat);
+    }
+
+    console.log('✅ Chat processed successfully with files:', uploadedFiles.length);
+
+  } catch (error) {
+    console.error('❌ Error processing request:', error);
+    
+    // Show error in chat
+    const errorMessage = {
+      text: `Error: ${error.message || 'Failed to process request'}`,
+      isUser: false,
+      timestamp: new Date().toISOString(),
+      isError: true
+    };
+    
+    const chatWithError = {
+      ...currentChat,
+      messages: [...(currentChat?.messages || []), errorMessage],
+      lastUpdated: new Date().toISOString()
+    };
+    
+    setCurrentChat(chatWithError);
+    
+  } finally {
+    setIsProcessing(false);
+    setProcessingStatus('');
+    setMessage('');
+    setSelectedFiles([]); // Clear selected files
   }
+}
+
+const handleNewChat = () => {
+  const newChat = {
+    chatId: `chat_${Date.now()}_${user.id}`,
+    title: 'New Chat',
+    date: new Date().toLocaleDateString('en-US', { 
+      month: 'short', 
+      day: 'numeric' 
+    }),
+    time: new Date().toLocaleTimeString('en-US', { 
+      hour: '2-digit', 
+      minute: '2-digit' 
+    }),
+    messages: [],
+    files: [],
+    uploadedFiles: [], // Initialize empty uploadedFiles array
+    lastUpdated: new Date().toISOString(),
+    userId: user.id
+  };
+  
+  const updatedChats = [newChat, ...chats];
+  setChats(updatedChats);
+  setCurrentChat(newChat);
+  setSelectedFiles([]); // Clear any selected files
+  setEditingId(newChat.chatId);
+  setEditTitle('');
+}
+
+const handleSelectChat = (chat) => {
+  setCurrentChat(chat);
+  setSelectedFiles([]); // Clear any pending file uploads
+  setEditingId(null);
+}
 
   const handleEditStart = (chat) => {
     setEditingId(chat.chatId);
@@ -941,26 +1056,29 @@ const saveChatToServer = useCallback(async (chat) => {
               {currentChat ? (
                 <div className="max-w-4xl mx-auto">
                   {/* File Preview Section */}
-                  {uploadedFiles.length > 0 && (
-                    <div className="mb-6 bg-gradient-to-br from-blue-50 to-indigo-50 rounded-xl p-4 border border-blue-100">
-                      <div className="flex items-center gap-3 mb-3">
-                        <UploadCloud className="w-5 h-5 text-blue-600" />
-                        <h3 className="font-semibold text-gray-900">Uploaded Files</h3>
-                        <span className="ml-auto text-xs px-2 py-1 bg-blue-100 text-blue-700 rounded-full">
-                          {uploadedFiles.length} file(s)
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        {uploadedFiles.map((file, index) => (
-                          <div key={index} className="flex items-center gap-2 px-3 py-2 bg-white border border-blue-200 rounded-lg">
-                            <FileIcon className="w-4 h-4 text-blue-500" />
-                            <span className="text-sm text-gray-700">{file.name}</span>
-                            <span className="text-xs text-gray-500">(Ready for AI)</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
+                  {/* File Preview Section */}
+{currentChat?.uploadedFiles && currentChat.uploadedFiles.length > 0 && (
+  <div className="mb-6 bg-gradient-to-br from-blue-50 to-indigo-50 rounded-xl p-4 border border-blue-100">
+    <div className="flex items-center gap-3 mb-3">
+      <UploadCloud className="w-5 h-5 text-blue-600" />
+      <h3 className="font-semibold text-gray-900">Uploaded Files for this Chat</h3>
+      <span className="ml-auto text-xs px-2 py-1 bg-blue-100 text-blue-700 rounded-full">
+        {currentChat.uploadedFiles.length} file(s)
+      </span>
+    </div>
+    <div className="flex flex-wrap gap-2">
+      {currentChat.uploadedFiles.map((file, index) => (
+        <div key={index} className="flex items-center gap-2 px-3 py-2 bg-white border border-blue-200 rounded-lg">
+          <FileIcon className="w-4 h-4 text-blue-500" />
+          <span className="text-sm text-gray-700">{file.name}</span>
+          <span className="text-xs text-gray-500">
+            ({new Date(file.uploadedAt).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})})
+          </span>
+        </div>
+      ))}
+    </div>
+  </div>
+)}
 
                   {/* Agentic Processing Status */}
                   {isProcessing && (
