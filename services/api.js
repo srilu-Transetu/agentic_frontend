@@ -1,32 +1,33 @@
-// frontend/services/api.js - FINAL CORRECTED VERSION
+// frontend/services/api.js - AUTHENTICATION ONLY VERSION
 import axios from 'axios';
 
 // ==================== SINGLE BACKEND URL ====================
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'https://agentic-system-1.onrender.com';
+// Using environment variable for flexibility
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'https://agentic-1sup.onrender.com';
 
 console.log('🚀 API Base URL:', API_BASE_URL);
 
-// Create axios instance
+// Create axios instance with better error handling
 const api = axios.create({
   baseURL: API_BASE_URL,
   headers: {
     'Content-Type': 'application/json',
   },
-  timeout: 30000,
+  timeout: 30000, // 30 seconds timeout
   withCredentials: false,
 });
 
 // Request interceptor - FIXED TO ADD TOKEN PROPERLY
 api.interceptors.request.use(
   (config) => {
+    // Log request for debugging
+    console.log(`🌐 ${config.method?.toUpperCase()} Request to:`, config.url);
+    
     // Add authorization token if exists
     if (typeof window !== 'undefined') {
       const token = localStorage.getItem('token');
       if (token) {
-        console.log('🔑 Adding token to request:', config.url);
         config.headers.Authorization = `Bearer ${token}`;
-      } else {
-        console.log('⚠️ No token found for request:', config.url);
       }
     }
     
@@ -38,20 +39,52 @@ api.interceptors.request.use(
   }
 );
 
-// Response interceptor
+// Response interceptor with better error handling
 api.interceptors.response.use(
   (response) => {
+    console.log(`✅ ${response.status} Response from:`, response.config.url);
     return response;
   },
   (error) => {
+    // Network errors (server not reachable)
+    if (error.code === 'ERR_NETWORK') {
+      console.error('🌐 Network Error: Cannot connect to server');
+      console.error('Please check:');
+      console.error('1. Backend server is running at', API_BASE_URL);
+      console.error('2. Your network connection is working');
+      console.error('3. No CORS issues (check browser console)');
+      
+      return Promise.reject({
+        success: false,
+        message: `Cannot connect to the server at ${API_BASE_URL}`,
+        details: 'Please check if the backend server is running and accessible',
+        code: 'NETWORK_ERROR',
+        status: 0
+      });
+    }
+    
+    // Timeout errors
+    if (error.code === 'ECONNABORTED') {
+      console.error('⏰ Request timeout');
+      return Promise.reject({
+        success: false,
+        message: 'Request timeout. Server is taking too long to respond.',
+        details: 'Try again or check server status',
+        code: 'TIMEOUT',
+        status: 408
+      });
+    }
+
+    // HTTP errors
     console.error('❌ API Error:', {
       url: error.config?.url,
+      method: error.config?.method,
       status: error.response?.status,
       message: error.message,
       responseData: error.response?.data
     });
 
-    // Handle 401 Unauthorized
+    // Handle specific status codes
     if (error.response?.status === 401) {
       console.log('🔒 401 Unauthorized - clearing storage');
       if (typeof window !== 'undefined') {
@@ -63,59 +96,77 @@ api.interceptors.response.use(
     // Return a consistent error format
     return Promise.reject({
       success: false,
-      message: error.response?.data?.message || error.response?.data?.error || error.message || 'Network error',
+      message: error.response?.data?.message || 
+               error.response?.data?.error || 
+               error.message || 
+               'Unknown error occurred',
       status: error.response?.status,
-      data: error.response?.data
+      data: error.response?.data,
+      code: error.code
     });
   }
 );
 
-// ==================== HEALTH CHECK ====================
+// ==================== IMPROVED HEALTH CHECK ====================
 export const checkHealth = async () => {
   try {
     console.log('🩺 Checking backend health...');
-    const response = await api.get('/api/health');
+    const startTime = Date.now();
     
-    console.log('✅ Backend health check passed');
+    const response = await api.get('/api/health', {
+      timeout: 10000 // 10 seconds for health check
+    });
+    
+    const endTime = Date.now();
+    const responseTime = endTime - startTime;
+    
+    console.log(`✅ Backend health check passed in ${responseTime}ms`);
+    
     return {
       success: true,
-      ...response.data,
       status: response.status,
-      timestamp: new Date().toISOString()
+      message: response.data?.message || 'Server is healthy',
+      responseTime,
+      timestamp: new Date().toISOString(),
+      data: response.data
     };
   } catch (error) {
     console.log('⚠️ Health check failed:', error.message);
+    
+    // Provide more detailed error information
+    let errorDetails = 'Unknown error';
+    if (error.code === 'ERR_NETWORK') {
+      errorDetails = `Cannot connect to ${API_BASE_URL}. Server might be down or unreachable.`;
+    } else if (error.code === 'ECONNABORTED') {
+      errorDetails = 'Server took too long to respond. It might be overloaded or having issues.';
+    } else if (error.response?.status) {
+      errorDetails = `Server responded with status ${error.response.status}`;
+    }
+    
     return {
       success: false,
       message: 'Health check failed',
-      details: error.message,
-      timestamp: new Date().toISOString()
+      details: errorDetails,
+      error: error.message,
+      code: error.code,
+      status: error.status,
+      timestamp: new Date().toISOString(),
+      suggestion: 'Please check if your backend server is running and accessible.'
     };
   }
 };
 
 // ==================== UNIFIED API ====================
-export const agenticAPI = {
+export const authAPI = {
   // ========== HEALTH CHECK ==========
-  healthCheck: async () => {
-    try {
-      console.log('🩺 Checking system health...');
-      const response = await api.get('/api/health');
-      return {
-        success: true,
-        ...response.data,
-        status: response.status
-      };
-    } catch (error) {
-      console.error('❌ Health check error:', error.message);
-      throw error;
-    }
-  },
+  healthCheck: checkHealth,
 
-  // ========== AUTH ENDPOINTS ==========
+  // ========== AUTHENTICATION ENDPOINTS ==========
+  
+  // 1. Register new user
   register: async (userData) => {
     try {
-      console.log('📝 Registering:', userData.email);
+      console.log('📝 Registering user:', userData.email);
       const response = await api.post('/api/auth/register', userData);
       
       if (response.data.success && response.data.token) {
@@ -129,10 +180,19 @@ export const agenticAPI = {
       return response.data;
     } catch (error) {
       console.error('❌ Registration error:', error.message);
+      
+      if (error.code === 'ERR_NETWORK') {
+        throw {
+          ...error,
+          userMessage: `Cannot connect to server. Please make sure the backend is running at ${API_BASE_URL}`
+        };
+      }
+      
       throw error;
     }
   },
 
+  // 2. User login
   login: async (credentials) => {
     try {
       console.log('🔐 Logging in:', credentials.email);
@@ -148,21 +208,131 @@ export const agenticAPI = {
       
       return response.data;
     } catch (error) {
-      console.error('❌ Login error:', error.message);
-      throw error;
+      console.error('❌ Login error:', error);
+      
+      let userMessage = 'Login failed';
+      
+      if (error.code === 'ERR_NETWORK') {
+        userMessage = `Cannot connect to server. Please check if the backend is running at ${API_BASE_URL}`;
+      } else if (error.status === 401) {
+        userMessage = 'Invalid email or password';
+      } else if (error.status === 404) {
+        userMessage = 'Login endpoint not found. Check backend routes.';
+      }
+      
+      throw {
+        ...error,
+        userMessage
+      };
     }
   },
 
-  getCurrentUser: async () => {
+  // 3. Password reset request
+  forgotPassword: async (email) => {
     try {
-      console.log('👤 Getting current user');
-      const response = await api.get('/api/auth/me');
+      console.log('🔑 Forgot password request:', email);
+      const response = await api.post('/api/auth/forgot-password', { email });
+      console.log('✅ Forgot password request sent');
       return response.data;
     } catch (error) {
-      console.error('❌ Get current user error:', error.message);
+      console.error('❌ Forgot password error:', error.message);
       
-      // If 401, clear storage and redirect to login
+      let userMessage = 'Failed to process password reset request';
+      if (error.code === 'ERR_NETWORK') {
+        userMessage = 'Cannot connect to server. Please check your internet connection.';
+      }
+      
+      throw {
+        ...error,
+        userMessage
+      };
+    }
+  },
+
+  // 4. Reset password with token
+resetPassword: async (token, newPassword) => {
+  try {
+    console.log('🔄 Resetting password with token');
+    const response = await api.put(`/api/auth/resetpassword/${token}`, {
+      password: newPassword
+    });
+    return response.data;
+  } catch (error) {
+      console.error('❌ Reset password error:', error.message);
+      
+      let userMessage = 'Failed to reset password';
+      if (error.status === 400) {
+        userMessage = 'Invalid or expired reset token';
+      }
+      
+      throw {
+        ...error,
+        userMessage
+      };
+    }
+  },
+
+// Change this in your frontend/services/api.js
+// Update ONLY the changePassword function:
+
+// 5. Change password (authenticated)
+changePassword: async (passwordData) => {
+  try {
+    console.log('🔐 Changing password...', {
+      hasCurrentPassword: !!passwordData.currentPassword,
+      hasNewPassword: !!passwordData.newPassword,
+      hasConfirmPassword: !!passwordData.confirmNewPassword
+    });
+    
+    const response = await api.put('/api/auth/changepassword', {
+      currentPassword: passwordData.currentPassword,
+      newPassword: passwordData.newPassword,
+      confirmNewPassword: passwordData.confirmNewPassword
+    });
+    
+    console.log('✅ Password changed successfully:', response.data);
+    return response.data;
+  } catch (error) {
+    console.error('❌ Change password error:', {
+      message: error.message,
+      status: error.status,
+      data: error.data
+    });
+    
+    let userMessage = 'Failed to change password';
+    
+    if (error.status === 401) {
+      userMessage = 'Session expired. Please login again.';
+      if (typeof window !== 'undefined') {
+        localStorage.removeItem('token');
+        localStorage.removeItem('agentic_ai_user');
+      }
+    } else if (error.status === 400) {
+      userMessage = error.data?.message || 'Invalid request. Please check your inputs.';
+    } else if (error.code === 'ERR_NETWORK') {
+      userMessage = 'Cannot connect to server. Please check your connection.';
+    }
+    
+    throw {
+      ...error,
+      userMessage
+    };
+  }
+},
+
+  // 6. Validate JWT token
+  verifyToken: async () => {
+    try {
+      console.log('🔍 Verifying JWT token');
+      const response = await api.get('/api/auth/me');
+      console.log('✅ Token is valid');
+      return response.data;
+    } catch (error) {
+      console.error('❌ Token verification error:', error.message);
+      
+      // Clear storage if token is invalid
       if (error.status === 401) {
+        console.log('🔒 Invalid token - clearing storage');
         if (typeof window !== 'undefined') {
           localStorage.removeItem('token');
           localStorage.removeItem('agentic_ai_user');
@@ -173,187 +343,149 @@ export const agenticAPI = {
     }
   },
 
-  logout: () => {
-    console.log('🚪 Logging out');
-    if (typeof window !== 'undefined') {
-      localStorage.removeItem('token');
-      localStorage.removeItem('agentic_ai_user');
-    }
-    return Promise.resolve({ success: true });
-  },
-
-  changePassword: async (passwordData) => {
+  // 7. Get current user
+  getMe: async () => {
     try {
-      console.log('🔐 Changing password');
-      const response = await api.put('/api/auth/changepassword', passwordData);
+      console.log('👤 Getting current user');
+      const response = await api.get('/api/auth/me');
+      console.log('✅ User data retrieved');
       return response.data;
     } catch (error) {
-      console.error('❌ Change password error:', error.message);
+      console.error('❌ Get user error:', error.message);
       throw error;
     }
   },
 
-  // ========== CHAT HISTORY ENDPOINTS (USING CHATROUTES.JS) ==========
-saveChat: async (chatData) => {
-  try {
-    console.log('💾 Saving chat:', chatData.chatId);
-    
-    // REQUIRED: Ensure chatId is provided
-    if (!chatData.chatId) {
-      console.error('❌ chatId is required but not provided');
-      return {
-        success: false,
-        message: 'chatId is required',
-        status: 400
-      };
-    }
-    
-    // Format data for backend
-    const formattedData = {
-      chatId: chatData.chatId,
-      title: chatData.title || 'New Chat',
-      messages: Array.isArray(chatData.messages) ? chatData.messages : [],
-      files: Array.isArray(chatData.files) ? chatData.files : [],
-      date: chatData.date || new Date().toLocaleDateString('en-US', { 
-        month: 'short', 
-        day: 'numeric' 
-      }),
-      time: chatData.time || new Date().toLocaleTimeString('en-US', { 
-        hour: '2-digit', 
-        minute: '2-digit' 
-      })
-    };
-    
-    console.log('📤 Sending chat data:', formattedData);
-    
-    const response = await api.post('/api/auth/chats', formattedData);
-    console.log('✅ Save chat response:', response.data);
-    return response.data;
-  } catch (error) {
-    console.error('❌ Save chat error:', error);
-    
-    // Don't throw - return failure instead
-    return {
-      success: false,
-      message: error.message || 'Failed to save chat',
-      status: error.status || 500,
-      data: error.data
-    };
-  }
-},
-
-  getChats: async () => {
+  // 8. User logout (server-side)
+  logout: async () => {
     try {
-      console.log('📚 Loading chats');
-      const response = await api.get('/api/auth/chats');
+      console.log('🚪 Logging out from server');
+      const response = await api.post('/api/auth/logout');
+      
+      // Always clear localStorage on logout
+      if (typeof window !== 'undefined') {
+        localStorage.removeItem('token');
+        localStorage.removeItem('agentic_ai_user');
+      }
+      
+      console.log('✅ Logout successful');
       return response.data;
     } catch (error) {
-      console.error('❌ Get chats error:', error.message);
+      console.error('❌ Logout error:', error.message);
       
-      // Return empty chats on error instead of throwing
+      // Still clear localStorage even if server logout fails
+      if (typeof window !== 'undefined') {
+        localStorage.removeItem('token');
+        localStorage.removeItem('agentic_ai_user');
+      }
+      
+      // Return success anyway since localStorage is cleared
       return {
-        success: false,
-        chats: [],
-        message: error.message
+        success: true,
+        message: 'Logged out locally (server logout failed)'
       };
     }
   },
 
-  deleteChat: async (chatId) => {
+  // Helper function to check if user is logged in
+  isAuthenticated: () => {
+    if (typeof window === 'undefined') return false;
+    
+    const token = localStorage.getItem('token');
+    const user = localStorage.getItem('agentic_ai_user');
+    
+    return !!(token && user);
+  },
+
+  // Helper to get current user from localStorage
+  getCurrentUser: () => {
+    if (typeof window === 'undefined') return null;
+    
     try {
-      console.log('🗑️ Deleting chat:', chatId);
-      const response = await api.delete(`/api/auth/chats/${chatId}`);
-      return response.data;
+      const userStr = localStorage.getItem('agentic_ai_user');
+      return userStr ? JSON.parse(userStr) : null;
     } catch (error) {
-      console.error('❌ Delete chat error:', error.message);
-      throw error;
+      console.error('❌ Error parsing user data:', error);
+      return null;
     }
   },
 
-  // ========== AGENTIC AI ENDPOINTS ==========
-  
-  getStatus: async () => {
-    try {
-      console.log('🤖 Checking Agentic AI status');
-      const response = await api.get('/api/agentic/status');
-      return response.data;
-    } catch (error) {
-      console.error('❌ Agentic status error:', error.message);
-      return {
-        success: false,
-        model_initialized: false,
-        model_name: "Not connected",
-        systems_count: 0,
-        available_systems: [],
-        message: error.message
-      };
-    }
+  // Helper to get token
+  getToken: () => {
+    if (typeof window === 'undefined') return null;
+    return localStorage.getItem('token');
   },
 
-  // Chat with Agentic AI - UPDATED
-  chat: async (message, history = [], file_paths = {}) => {
-    try {
-      console.log('💬 Sending chat to Agentic AI:', message.substring(0, 50));
-      
-      // Use message (not query) for your Express backend
-      const response = await api.post('/api/agentic/chat', {
-        message, // Your Express backend expects "message"
-        history,
-        file_paths
-      });
-      
-      return response.data;
-    } catch (error) {
-      console.error('❌ Agentic chat error:', error.message);
-      
-      // Return a user-friendly error response
-      return {
-        success: false,
-        response: "Sorry, I'm having trouble connecting to the AI service. Please try again.",
-        data: null,
-        file_outputs: [],
-        message: error.message
-      };
-    }
-  },
+  // ==================== AGENTIC SYSTEM ENDPOINTS ====================
+  agentic: {
+    // 1. Upload File
+    uploadFile: async (file) => {
+      try {
+        console.log('its uploading file...', file.name);
+        const formData = new FormData();
+        formData.append('file', file);
+        
+        // Remove Content-Type header to let browser set it with boundary
+        const response = await api.post('/api/agentic/upload', formData, {
+          headers: {
+            'Content-Type': 'multipart/form-data'
+          }
+        });
+        
+        console.log('✅ File uploaded:', response.data);
+        return response.data;
+      } catch (error) {
+        console.error('❌ Upload error:', error);
+        throw error;
+      }
+    },
 
-// In api.js - Update uploadFile function
-uploadFile: async (file) => {
-  try {
-    console.log('📤 Uploading file:', file.name);
-    
-    const formData = new FormData();
-    formData.append('file', file);
-    
-    const response = await api.post('/api/agentic/upload', formData, {
-      headers: {
-        'Content-Type': 'multipart/form-data',
-      },
-    });
-    
-    console.log('📤 Upload response:', response.data);
-    return response.data;
-  } catch (error) {
-    console.error('❌ File upload error:', error);
-    throw error;
-  }
-},
+    // 2. Chat with Agentic System
+    chat: async (message, filePaths = {}, history = []) => {
+      try {
+        console.log('🤖 Sending to Agentic AI:', { message, fileCount: Object.keys(filePaths).length });
+        
+        const payload = {
+          message: message, // Changed from query to message to match backend
+          history: history,
+          file_paths: filePaths
+        };
 
-  // Test chat endpoint
-  testChat: async () => {
-    try {
-      console.log('🧪 Testing chat endpoint');
-      const response = await api.get('/api/agentic/test');
-      return response.data;
-    } catch (error) {
-      console.error('❌ Test chat error:', error.message);
-      throw error;
+        const response = await api.post('/api/agentic/chat', payload);
+        console.log('✅ Agentic response:', response.data);
+        return response.data;
+      } catch (error) {
+        console.error('❌ Chat error:', error);
+        throw error;
+      }
+    },
+
+    // 3. Get System Status
+    getStatus: async () => {
+      try {
+        const response = await api.get('/api/agentic/status');
+        return response.data;
+      } catch (error) {
+        console.error('❌ Status check error:', error);
+        throw error;
+      }
+    },
+    
+    // 4. Test Endpoint
+    test: async () => {
+       try {
+        const response = await api.get('/api/agentic/test');
+        return response.data;
+      } catch (error) {
+        console.error('❌ Test error:', error);
+        throw error;
+      }
     }
   }
 };
 
 // For backward compatibility
-export const authAPI = agenticAPI;
+export const agenticAPI = authAPI;
 
 // Default export
-export default agenticAPI;
+export default authAPI;
